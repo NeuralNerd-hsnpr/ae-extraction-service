@@ -49,7 +49,15 @@ class ReplayClient:
     def extract(
         self, *, system: str, messages: list[dict[str, Any]], tool_schema: dict[str, Any]
     ) -> LLMResponse:
-        return LLMResponse(self._tool_input, "replay", 0, 0)
+        return LLMResponse(
+            tool_input=self._tool_input,
+            model="replay",
+            model_requested="replay",
+            input_tokens=0,
+            output_tokens=0,
+            provider="replay",
+            sdk_version="replay",
+        )
 
 
 def run_case(case: dict[str, Any], client: LLMClient, prompt_version: str) -> CaseResult:

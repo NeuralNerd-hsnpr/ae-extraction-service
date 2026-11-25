@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +18,7 @@ from ae_service.models import ExtractionOutput, ExtractionRequest
 from ae_service.repository import AlreadyDone, Claim, LeaseLostError, Repository
 from ae_service.service import ExtractionService, request_hash
 from tests.fakes import FakeLLM, recorded
-from tests.integration.conftest import MIGRATIONS, make_client
+from tests.integration.conftest import MIGRATIONS, _admin_url, make_client
 
 pytestmark = pytest.mark.integration
 
@@ -142,7 +144,7 @@ def test_concurrent_requests_with_same_key_call_model_once(settings: Settings, d
 
 def test_model_failure_is_recorded_and_same_key_can_retry(settings: Settings, db_url: str):
     llm = FakeLLM(
-        ExtractionFailedError("no valid output"),
+        ExtractionFailedError("no valid output", provenance={}),
         recorded("valid_two_events"),
     )
     with make_client(settings, llm) as client:
@@ -208,6 +210,11 @@ def test_old_worker_cannot_write_after_losing_its_lease(
         "events": parsed.events,
         "issues": [],
         "model": "m",
+        "model_requested": "m",
+        "provider": "fake",
+        "sdk_version": "test-sdk",
+        "output_schema_version": "1",
+        "attempt_models": ["m"],
         "prompt_version": "v",
         "llm_attempts": 1,
         "input_tokens": 1,
@@ -221,7 +228,7 @@ def test_old_worker_cannot_write_after_losing_its_lease(
     repo.complete(new, actor="b", **kwargs)
     assert q(db_url, "SELECT count(*) FROM adverse_events") == [(2,)]
     # A late "failed" from the old worker must not overwrite the result.
-    repo.mark_failed(old, actor="a", error="late failure")
+    repo.mark_failed(old, actor="a", error="late failure", provenance={})
     assert q(db_url, "SELECT status FROM extractions") == [("accepted",)]
 
 
@@ -337,6 +344,11 @@ def test_already_done_claim_does_not_touch_the_row(repo: Repository, db_url: str
         events=[],
         issues=[],
         model="m",
+        model_requested="m",
+        provider="fake",
+        sdk_version="test-sdk",
+        output_schema_version="1",
+        attempt_models=["m"],
         prompt_version="v",
         llm_attempts=1,
         input_tokens=1,
@@ -349,3 +361,107 @@ def test_already_done_claim_does_not_touch_the_row(repo: Repository, db_url: str
     assert isinstance(again, AlreadyDone)
     assert q(db_url, "SELECT status FROM extractions") == [("accepted",)]
     assert audit_types(db_url) == ["received", "completed"]
+
+
+# --- Provenance (CLAUDE.md section 6, "Versions") ------------------------------
+
+
+def test_stored_provenance_is_what_the_call_used_not_the_service_config(db_url: str):
+    # The service's own settings name a model the client never sent. The stored
+    # "requested" model must come from the call, not from this setting.
+    settings = Settings(database_url=db_url, model="not-sent-by-the-client")
+    llm = FakeLLM(recorded("valid_two_events"))  # sent "claude-sonnet-5", got "claude-sonnet-5-5"
+    with make_client(settings, llm) as client:
+        data = client.post("/v1/extractions", json=BODY, headers=HEADERS).json()
+
+    expected = {
+        "provider": "fake",
+        "model_requested": "claude-sonnet-5",
+        "model": "claude-sonnet-5-5",
+        "sdk_version": "test-sdk",
+        "output_schema_version": "1",
+    }
+    assert {k: data[k] for k in expected} == expected
+    assert q(
+        db_url,
+        "SELECT provider, model_requested, model, sdk_version, output_schema_version "
+        "FROM extractions",
+    ) == [tuple(expected.values())]
+
+
+def test_completed_audit_record_includes_provenance(settings: Settings, db_url: str):
+    with make_client(settings, FakeLLM(recorded("valid_two_events"))) as client:
+        client.post("/v1/extractions", json=BODY, headers=HEADERS)
+
+    details = q(db_url, "SELECT details FROM audit_events WHERE event_type = 'completed'")[0][0]
+    keys = (
+        "provider",
+        "model_requested",
+        "model",
+        "sdk_version",
+        "output_schema_version",
+        "attempt_models",
+    )
+    assert {k: details[k] for k in keys} == {
+        "provider": "fake",
+        "model_requested": "claude-sonnet-5",
+        "model": "claude-sonnet-5-5",
+        "sdk_version": "test-sdk",
+        "output_schema_version": "1",
+        "attempt_models": ["claude-sonnet-5-5"],
+    }
+
+
+def test_failed_audit_record_includes_provenance_of_every_attempt(settings: Settings, db_url: str):
+    llm = FakeLLM(*[recorded("invalid_severity")] * 3)
+    with make_client(settings, llm) as client:
+        resp = client.post("/v1/extractions", json=BODY, headers=HEADERS)
+
+    assert resp.status_code == 502
+    details = q(db_url, "SELECT details FROM audit_events WHERE event_type = 'failed'")[0][0]
+    assert details["provider"] == "fake"
+    assert details["model_requested"] == "claude-sonnet-5"
+    assert details["attempt_models"] == ["claude-sonnet-5-5"] * 3
+    assert details["prompt_version"] == "ae_extraction_v1"
+    assert details["error"].startswith("ExtractionFailedError: No valid output after 3 attempts")
+
+
+def test_failure_before_any_model_answer_records_no_provenance(settings: Settings, db_url: str):
+    llm = FakeLLM(TimeoutError("network timeout"))
+    with make_client(settings, llm) as client, pytest.raises(TimeoutError):
+        client.post("/v1/extractions", json=BODY, headers=HEADERS)
+
+    details = q(db_url, "SELECT details FROM audit_events WHERE event_type = 'failed'")[0][0]
+    assert details == {
+        "prompt_version": "ae_extraction_v1",
+        "error": "TimeoutError: network timeout",
+    }
+
+
+def test_migration_0002_keeps_existing_rows(tmp_path: Path):
+    # Build a database at schema 0001 with one finished row, then upgrade.
+    admin = _admin_url()
+    name = f"ae_upgrade_{uuid.uuid4().hex[:10]}"
+    url = admin.rsplit("/", 1)[0] + f"/{name}"
+    with psycopg.connect(admin, autocommit=True) as conn:
+        conn.execute(f"CREATE DATABASE {name}")
+    try:
+        only_0001 = tmp_path / "m"
+        only_0001.mkdir()
+        shutil.copy(MIGRATIONS / "0001_initial.sql", only_0001)
+        assert migrate(url, only_0001) == ["0001_initial.sql"]
+        with psycopg.connect(url) as conn:
+            conn.execute(
+                "INSERT INTO extractions (idempotency_key, request_hash, study_id, status, model) "
+                "VALUES ('old-key-0001', 'h', 'STUDY-A', 'accepted', 'old-model')"
+            )
+
+        assert migrate(url, MIGRATIONS) == ["0002_model_provenance.sql"]
+        assert q(
+            url,
+            "SELECT status, model, provider, model_requested, sdk_version, "
+            "output_schema_version FROM extractions",
+        ) == [("accepted", "old-model", None, None, None, None)]
+    finally:
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")

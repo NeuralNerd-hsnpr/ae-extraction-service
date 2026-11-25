@@ -114,6 +114,11 @@ class Repository:
         events: list[AdverseEvent],
         issues: list[ValidationIssue],
         model: str,
+        model_requested: str,
+        provider: str,
+        sdk_version: str,
+        output_schema_version: str,
+        attempt_models: list[str],
         prompt_version: str,
         llm_attempts: int,
         input_tokens: int,
@@ -125,6 +130,8 @@ class Repository:
                 """
                 UPDATE extractions
                 SET status = %s, subject_id = %s, issues = %s, model = %s,
+                    model_requested = %s, provider = %s, sdk_version = %s,
+                    output_schema_version = %s,
                     prompt_version = %s, llm_attempts = %s, input_tokens = %s,
                     output_tokens = %s, claim_token = NULL, updated_at = now()
                 WHERE id = %s AND status = 'processing' AND claim_token = %s
@@ -134,6 +141,10 @@ class Repository:
                     subject_id,
                     Jsonb([i.model_dump() for i in issues]),
                     model,
+                    model_requested,
+                    provider,
+                    sdk_version,
+                    output_schema_version,
                     prompt_version,
                     llm_attempts,
                     input_tokens,
@@ -173,7 +184,12 @@ class Repository:
                     "status": status.value,
                     "event_count": len(events),
                     "issue_rules": sorted({i.rule for i in issues}),
+                    "provider": provider,
+                    "model_requested": model_requested,
                     "model": model,
+                    "sdk_version": sdk_version,
+                    "output_schema_version": output_schema_version,
+                    "attempt_models": attempt_models,
                     "prompt_version": prompt_version,
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
@@ -181,7 +197,9 @@ class Repository:
             )
         return status
 
-    def mark_failed(self, claim: Claim, *, actor: str, error: str) -> None:
+    def mark_failed(
+        self, claim: Claim, *, actor: str, error: str, provenance: dict[str, Any]
+    ) -> None:
         with self._pool.connection() as conn, conn.transaction():
             updated = conn.execute(
                 """
@@ -192,7 +210,14 @@ class Repository:
                 (error[:2000], claim.extraction_id, claim.token),
             ).rowcount
             if updated == 1:
-                self._audit(conn, claim.extraction_id, "failed", actor, {"error": error[:500]})
+                self._audit(
+                    conn,
+                    claim.extraction_id,
+                    "failed",
+                    actor,
+                    # error last, so a provenance key can never overwrite it
+                    {**provenance, "error": error[:500]},
+                )
 
     def get(self, extraction_id: int) -> ExtractionResult | None:
         # A dict cursor, not conn.row_factory: pooled connections are shared.
@@ -217,6 +242,10 @@ class Repository:
             issues=[ValidationIssue.model_validate(i) for i in row["issues"]],
             model=row["model"],
             prompt_version=row["prompt_version"],
+            provider=row["provider"],
+            model_requested=row["model_requested"],
+            sdk_version=row["sdk_version"],
+            output_schema_version=row["output_schema_version"],
         )
 
     @staticmethod

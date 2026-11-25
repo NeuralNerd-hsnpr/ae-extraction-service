@@ -20,9 +20,12 @@ TOOL_NAME = "record_adverse_events"
 @dataclass(frozen=True)
 class LLMResponse:
     tool_input: dict[str, Any] | None  # None if the model did not call the tool
-    model: str
+    model: str  # the model id the API returned
+    model_requested: str  # the model id this client actually sent
     input_tokens: int
     output_tokens: int
+    provider: str  # who served the call, e.g. "anthropic"
+    sdk_version: str  # client library version used for the call
 
 
 class LLMClient(Protocol):
@@ -74,4 +77,7 @@ class ClaudeClient:
             model=response.model,
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
+            model_requested=self._settings.model,
+            provider=self._settings.llm_provider,
+            sdk_version=anthropic.__version__,
         )

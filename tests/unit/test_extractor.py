@@ -1,8 +1,16 @@
+import re
+
 import pytest
+from pydantic import BaseModel
 
 from ae_service.llm.client import LLMResponse
-from ae_service.llm.extractor import ExtractionFailedError, extract_events, load_prompt
-from ae_service.models import Severity
+from ae_service.llm.extractor import (
+    ExtractionFailedError,
+    extract_events,
+    load_prompt,
+    schema_fingerprint,
+)
+from ae_service.models import OUTPUT_SCHEMA_VERSION, ExtractionOutput, Severity
 from tests.fakes import FakeLLM, recorded
 
 NOTE = "Subject S-1001 reported a mild headache on 2 March."
@@ -45,7 +53,15 @@ def test_invalid_answer_is_repaired_with_the_exact_error():
 
 
 def test_missing_tool_call_is_retried():
-    no_tool = LLMResponse(tool_input=None, model="m", input_tokens=10, output_tokens=5)
+    no_tool = LLMResponse(
+        tool_input=None,
+        model="m",
+        input_tokens=10,
+        output_tokens=5,
+        model_requested="m",
+        provider="fake",
+        sdk_version="test-sdk",
+    )
     llm = FakeLLM(no_tool, recorded("no_events"))
     result = run(llm)
 
@@ -88,3 +104,72 @@ def test_tool_schema_is_the_pydantic_schema():
     schema = llm.calls[0]["tool_schema"]
     assert schema["title"] == "ExtractionOutput"
     assert set(schema["required"]) == {"subject_id", "events"}
+
+
+# --- Provenance (CLAUDE.md section 6, "Versions") ------------------------------
+
+
+def test_result_carries_full_provenance():
+    result = run(FakeLLM(recorded("valid_two_events")))
+    assert result.provider == "fake"
+    assert result.sdk_version == "test-sdk"
+    assert result.model_requested == "claude-sonnet-5"
+    assert result.model == "claude-sonnet-5-5"
+    assert result.output_schema_version == "1"
+    assert result.attempt_models == ["claude-sonnet-5-5"]
+
+
+def test_retry_served_by_a_different_model_keeps_every_attempt():
+    # The alias moved between attempt 1 and attempt 2.
+    first = recorded("invalid_severity")
+    first = LLMResponse(
+        tool_input=first.tool_input,
+        model="claude-sonnet-5-5-20260101",
+        model_requested="claude-sonnet-5",
+        input_tokens=1,
+        output_tokens=1,
+        provider="fake",
+        sdk_version="test-sdk",
+    )
+    result = run(FakeLLM(first, recorded("valid_two_events")))
+
+    assert result.attempts == 2
+    assert result.model == "claude-sonnet-5-5"  # the answer we kept
+    assert result.attempt_models == ["claude-sonnet-5-5-20260101", "claude-sonnet-5-5"]
+
+
+def test_failure_keeps_provenance_of_every_attempt():
+    llm = FakeLLM(*[recorded("invalid_severity")] * 3)
+    with pytest.raises(ExtractionFailedError) as info:
+        run(llm, max_attempts=3)
+    assert info.value.provenance == {
+        "provider": "fake",
+        "model_requested": "claude-sonnet-5",
+        "sdk_version": "test-sdk",
+        "output_schema_version": "1",
+        "attempt_models": ["claude-sonnet-5-5"] * 3,
+    }
+
+
+# Golden values, taken from the implementation when each version was introduced.
+# If the test fails, the output contract changed: bump OUTPUT_SCHEMA_VERSION in
+# models.py and ADD a new entry here. Never edit an existing entry.
+KNOWN_CONTRACTS = {"1": "911cc48841c4"}
+
+
+def test_output_contract_matches_its_version():
+    assert OUTPUT_SCHEMA_VERSION in KNOWN_CONTRACTS, "new version needs a pinned fingerprint"
+    assert schema_fingerprint(ExtractionOutput) == KNOWN_CONTRACTS[OUTPUT_SCHEMA_VERSION]
+
+
+def test_fingerprint_is_a_short_stable_hash():
+    first = schema_fingerprint(ExtractionOutput)
+    assert re.fullmatch(r"[0-9a-f]{12}", first)
+    assert schema_fingerprint(ExtractionOutput) == first
+
+
+def test_fingerprint_changes_when_the_schema_changes():
+    class Narrower(BaseModel):
+        subject_id: str
+
+    assert schema_fingerprint(Narrower) != schema_fingerprint(ExtractionOutput)

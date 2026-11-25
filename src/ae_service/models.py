@@ -40,6 +40,12 @@ class AdverseEvent(BaseModel):
     outcome: Outcome | None = None
 
 
+# Version of the output contract (ExtractionOutput + AdverseEvent). Bump it on
+# purpose when the contract changes; tests/unit/test_extractor.py pins the
+# schema fingerprint so a change cannot go unnoticed.
+OUTPUT_SCHEMA_VERSION = "1"
+
+
 class ExtractionOutput(BaseModel):
     """The full structured output expected from the LLM."""
 
@@ -84,5 +90,9 @@ class ExtractionResult(BaseModel):
     subject_id: str | None
     events: list[AdverseEvent]
     issues: list[ValidationIssue]
-    model: str | None
+    model: str | None  # model id returned by the API
     prompt_version: str | None
+    provider: str | None = None
+    model_requested: str | None = None
+    sdk_version: str | None = None
+    output_schema_version: str | None = None

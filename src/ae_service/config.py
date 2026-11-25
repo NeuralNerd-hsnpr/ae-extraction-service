@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     database_url: str
     anthropic_api_key: SecretStr | None = None
     anthropic_base_url: str | None = None  # e.g. a Microsoft Foundry endpoint
+    # Recorded with every call. Set it to match the endpoint, e.g. "azure-foundry".
+    llm_provider: str = "anthropic"
     model: str = "claude-sonnet-5-5"
     prompt_version: str = "ae_extraction_v1"
     max_output_tokens: int = 2000

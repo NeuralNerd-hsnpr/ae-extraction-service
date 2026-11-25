@@ -6,16 +6,17 @@ model gets the exact validation error and tries again, up to a fixed limit.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ae_service.llm.client import LLMClient
-from ae_service.models import ExtractionOutput
+from ae_service.models import OUTPUT_SCHEMA_VERSION, ExtractionOutput
 
 log = logging.getLogger(__name__)
 
@@ -23,15 +24,35 @@ log = logging.getLogger(__name__)
 class ExtractionFailedError(Exception):
     """The model did not produce valid output within the allowed attempts."""
 
+    def __init__(self, message: str, *, provenance: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.provenance = provenance
+
 
 @dataclass
 class ExtractionAttempts:
     output: ExtractionOutput
     model: str
+    model_requested: str
+    provider: str
+    sdk_version: str
+    output_schema_version: str
+    attempt_models: list[str]  # model returned on each attempt, in order
     attempts: int
     input_tokens: int = 0
     output_tokens: int = 0
     errors: list[str] = field(default_factory=list)
+
+
+def schema_fingerprint(model: type[BaseModel]) -> str:
+    """Short hash of a model's JSON schema.
+
+    Used only by a golden test to detect contract changes. The stored version is
+    the explicit OUTPUT_SCHEMA_VERSION, because this hash can also change on a
+    Pydantic upgrade or a description edit.
+    """
+    canonical = json.dumps(model.model_json_schema(), sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()[:12]
 
 
 def load_prompt(version: str) -> str:
@@ -58,6 +79,7 @@ def extract_events(
 
     system = load_prompt(prompt_version)
     schema = ExtractionOutput.model_json_schema()
+    attempt_models: list[str] = []
     messages: list[dict[str, Any]] = [_note_message(note_text)]
     errors: list[str] = []
     in_tokens = out_tokens = 0
@@ -66,6 +88,7 @@ def extract_events(
     for attempt in range(1, max_attempts + 1):
         response = client.extract(system=system, messages=messages, tool_schema=schema)
         model = response.model
+        attempt_models.append(response.model)
         in_tokens += response.input_tokens
         out_tokens += response.output_tokens
         log.info(
@@ -73,8 +96,12 @@ def extract_events(
             extra={
                 "run_id": run_id,
                 "attempt": attempt,
+                "provider": response.provider,
                 "model": response.model,
+                "sdk_version": response.sdk_version,
                 "prompt_version": prompt_version,
+                "model_requested": response.model_requested,
+                "output_schema_version": OUTPUT_SCHEMA_VERSION,
                 "input_tokens": response.input_tokens,
                 "output_tokens": response.output_tokens,
             },
@@ -91,6 +118,11 @@ def extract_events(
                 return ExtractionAttempts(
                     output=output,
                     model=model,
+                    model_requested=response.model_requested,
+                    provider=response.provider,
+                    sdk_version=response.sdk_version,
+                    output_schema_version=OUTPUT_SCHEMA_VERSION,
+                    attempt_models=attempt_models,
                     attempts=attempt,
                     input_tokens=in_tokens,
                     output_tokens=out_tokens,
@@ -107,4 +139,13 @@ def extract_events(
             {"role": "user", "content": f"{error} Fix it and call the tool again."},
         ]
 
-    raise ExtractionFailedError(f"No valid output after {max_attempts} attempts: {errors}")
+    raise ExtractionFailedError(
+        f"No valid output after {max_attempts} attempts: {errors}",
+        provenance={
+            "provider": response.provider,
+            "model_requested": response.model_requested,
+            "sdk_version": response.sdk_version,
+            "output_schema_version": OUTPUT_SCHEMA_VERSION,
+            "attempt_models": attempt_models,
+        },
+    )

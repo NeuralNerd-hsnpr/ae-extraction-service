@@ -10,11 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from typing import Any
 
 from ae_service.config import Settings
 from ae_service.core.validation import validate_extraction
 from ae_service.llm.client import LLMClient
-from ae_service.llm.extractor import extract_events
+from ae_service.llm.extractor import ExtractionFailedError, extract_events
 from ae_service.models import ExtractionRequest, ExtractionResult
 from ae_service.repository import AlreadyDone, Repository
 
@@ -53,7 +54,16 @@ class ExtractionService:
             )
         except Exception as exc:
             # Record the failure so the same key can be retried, then re-raise.
-            self._repo.mark_failed(claim, actor=actor, error=f"{type(exc).__name__}: {exc}")
+            # If the model answered at least once, keep what served the calls.
+            provenance: dict[str, Any] = {"prompt_version": self._settings.prompt_version}
+            if isinstance(exc, ExtractionFailedError):
+                provenance.update(exc.provenance)
+            self._repo.mark_failed(
+                claim,
+                actor=actor,
+                error=f"{type(exc).__name__}: {exc}",
+                provenance=provenance,
+            )
             raise
 
         issues = validate_extraction(
@@ -69,6 +79,11 @@ class ExtractionService:
             events=result.output.events,
             issues=issues,
             model=result.model,
+            model_requested=result.model_requested,
+            provider=result.provider,
+            sdk_version=result.sdk_version,
+            output_schema_version=result.output_schema_version,
+            attempt_models=result.attempt_models,
             prompt_version=self._settings.prompt_version,
             llm_attempts=result.attempts,
             input_tokens=result.input_tokens,

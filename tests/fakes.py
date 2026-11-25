@@ -10,6 +10,9 @@ from typing import Any
 from ae_service.llm.client import LLMResponse
 
 FIXTURES = Path(__file__).parent / "fixtures" / "llm"
+# What the fake client "sent". Recorded fixtures return "claude-sonnet-5-5",
+# so requested and returned always differ in tests and a swap is caught.
+REQUESTED_ALIAS = "claude-sonnet-5"
 
 
 def recorded(name: str) -> LLMResponse:
@@ -20,6 +23,9 @@ def recorded(name: str) -> LLMResponse:
         model=data["model"],
         input_tokens=data["input_tokens"],
         output_tokens=data["output_tokens"],
+        model_requested=REQUESTED_ALIAS,
+        provider="fake",
+        sdk_version="test-sdk",
     )
 
 
