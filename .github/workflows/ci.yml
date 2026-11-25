@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AE_TEST_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # needed for the secret scan and the tests-changed check
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Format and lint
+        run: uv run ruff format --check . && uv run ruff check .
+
+      - name: Type check
+        run: uv run mypy src evals --strict
+
+      - name: Tests (unit + integration on real Postgres) with coverage
+        run: uv run pytest -q -m "" --cov=src --cov-branch --cov-fail-under=85
+
+      - name: Mutation testing (critical logic)
+        run: |
+          uv run mutmut run
+          uv run mutmut results > mutmut-results.txt || true
+          if grep -q "survived" mutmut-results.txt; then
+            echo "Surviving mutants (each must be killed or explained in the PR):"
+            grep "survived" mutmut-results.txt
+            exit 1
+          fi
+
+      - name: Evaluation gate (replay, deterministic)
+        run: uv run python -m evals.run --suite reference
+
+      - name: Secret scan
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz \
+            | tar xz gitleaks
+          ./gitleaks detect --no-banner --redact
+
+      - name: Code changes include test changes
+        if: github.event_name == 'pull_request'
+        run: |
+          base="origin/${{ github.base_ref }}"
+          changed=$(git diff --name-only "$base"...HEAD)
+          if echo "$changed" | grep -q '^src/' && ! echo "$changed" | grep -q '^tests/'; then
+            echo "src/ changed but tests/ did not. Every behaviour change needs a test."
+            exit 1
+          fi
+
+      - name: Docker image builds
+        run: docker build -t ae-extraction-service:ci .

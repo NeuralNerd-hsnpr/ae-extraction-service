@@ -1,0 +1,7 @@
+{
+  "_comment": "Synthetic. A note with no adverse events.",
+  "model": "claude-sonnet-5-5",
+  "input_tokens": 640,
+  "output_tokens": 30,
+  "tool_input": {"subject_id": "S-1001", "events": []}
+}

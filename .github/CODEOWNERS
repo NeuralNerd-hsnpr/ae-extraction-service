@@ -1,0 +1,7 @@
+# Changes to test data, evaluation data and migrations need a human reviewer.
+/tests/fixtures/     @NeuralNerd-hsnpr
+/evals/reference/    @NeuralNerd-hsnpr
+/evals/thresholds.yaml @NeuralNerd-hsnpr
+/evals/baseline.json @NeuralNerd-hsnpr
+/migrations/         @NeuralNerd-hsnpr
+/CLAUDE.md           @NeuralNerd-hsnpr

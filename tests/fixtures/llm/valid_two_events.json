@@ -1,0 +1,15 @@
+{
+  "_comment": "Hand-written, synthetic. Shape matches a Claude tool_use input for record_adverse_events.",
+  "model": "claude-sonnet-5-5",
+  "input_tokens": 812,
+  "output_tokens": 141,
+  "tool_input": {
+    "subject_id": "S-1001",
+    "events": [
+      {"verbatim_term": "mild headache", "start_date": "2026-03-02", "end_date": "2026-03-03",
+       "severity": "MILD", "serious": false, "outcome": "RECOVERED/RESOLVED"},
+      {"verbatim_term": "pneumonia", "start_date": "2026-03-05", "end_date": null,
+       "severity": "SEVERE", "serious": true, "outcome": "RECOVERING/RESOLVING"}
+    ]
+  }
+}

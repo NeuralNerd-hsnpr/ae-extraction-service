@@ -1,0 +1,13 @@
+{
+  "_comment": "Synthetic. Severity 'HIGH' is not CDISC controlled terminology, so the schema rejects it.",
+  "model": "claude-sonnet-5-5",
+  "input_tokens": 812,
+  "output_tokens": 98,
+  "tool_input": {
+    "subject_id": "S-1001",
+    "events": [
+      {"verbatim_term": "mild headache", "start_date": "2026-03-02", "end_date": null,
+       "severity": "HIGH", "serious": false, "outcome": null}
+    ]
+  }
+}

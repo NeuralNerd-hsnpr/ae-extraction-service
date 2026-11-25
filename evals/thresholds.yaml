@@ -1,0 +1,14 @@
+# Each metric has its own minimum. Critical metrics also must not drop
+# compared with the last approved baseline (evals/baseline.json).
+dataset_version: reference-v1
+metrics:
+  false_accept_rate:   {max: 0.0, critical: true}   # bad output marked "accepted"
+  review_recall:       {min: 1.0, critical: true}   # cases that need review are flagged
+  # First baseline on reference-v1 was 0.70. All 3 misses are in cases the gate
+  # correctly sent to review (invented term, injection, swapped dates).
+  # Raise this when the prompt improves; never lower it.
+  event_recall:        {min: 0.70}
+  # Case c04: model said MODERATE, note says mild. The gate cannot detect a wrong
+  # severity, so this metric is the only place that error shows up.
+  field_accuracy:      {min: 0.90}
+  accept_rate_on_good: {min: 0.90}                  # good output is not over-flagged

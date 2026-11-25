@@ -1,0 +1,78 @@
+[project]
+name = "ae-service"
+version = "0.1.0"
+description = "Extracts adverse events from clinical notes with Claude, validates them deterministically and stores them with an audit trail."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anthropic>=0.40",
+    "fastapi>=0.115",
+    "psycopg[binary,pool]>=3.2",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6.0",
+    "uvicorn>=0.32",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27",
+    "hypothesis>=6.115",
+    "mutmut>=3.2",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+    "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ae_service"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["mutants"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF", "S", "PT", "ANN"]
+ignore = ["S101"]  # assert is fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "S"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["integration: needs a real PostgreSQL (DATABASE_URL)"]
+addopts = "-m 'not integration' --strict-markers"
+
+[tool.coverage.run]
+source = ["src/ae_service"]
+branch = true
+
+[tool.mutmut]
+source_paths = ["src/"]
+# Mutation testing is required only for critical logic (src/ae_service/core).
+do_not_mutate = [
+    "src/ae_service/__init__.py",
+    "src/ae_service/api.py",
+    "src/ae_service/config.py",
+    "src/ae_service/migrate.py",
+    "src/ae_service/models.py",
+    "src/ae_service/repository.py",
+    "src/ae_service/service.py",
+    "src/ae_service/llm/*",
+    "src/ae_service/prompts/*",
+]
+pytest_add_cli_args_test_selection = ["tests/unit/"]
+also_copy = ["evals/", "tests/"]

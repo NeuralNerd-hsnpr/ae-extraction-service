@@ -1,0 +1,7 @@
+{
+  "false_accept_rate": 0.0,
+  "review_recall": 1.0,
+  "event_recall": 0.7,
+  "field_accuracy": 0.9285714285714286,
+  "accept_rate_on_good": 1.0
+}
