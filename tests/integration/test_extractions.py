@@ -225,6 +225,60 @@ def test_old_worker_cannot_write_after_losing_its_lease(
     assert q(db_url, "SELECT status FROM extractions") == [("accepted",)]
 
 
+def test_expired_worker_cannot_commit_even_before_anyone_reclaims(
+    settings: Settings, repo: Repository, db_url: str
+):
+    """A lease that has run out ends the worker's right to write, reassigned or not.
+
+    The token check alone only stops a worker after another one has reclaimed
+    the row. Between expiry and reclaim the old token still matches, so the
+    expiry itself has to be checked in the same statement that commits.
+    """
+    req = ExtractionRequest.model_validate(BODY)
+    h = request_hash(req)
+    stale = repo.claim(
+        key="k-expired-01", request_hash=h, study_id="STUDY-A", actor="a", lease_s=300
+    )
+    assert isinstance(stale, Claim)
+    # The lease runs out; nobody has reclaimed the row yet, so the token is still current.
+    q(db_url, "UPDATE extractions SET updated_at = now() - interval '10 minutes' RETURNING id")
+    assert q(db_url, "SELECT claim_token FROM extractions") == [(stale.token,)]
+
+    output = recorded("valid_two_events").tool_input
+    assert output is not None
+    parsed = ExtractionOutput.model_validate(output)
+    kwargs: dict[str, Any] = {
+        "subject_id": parsed.subject_id,
+        "events": parsed.events,
+        "issues": [],
+        "model": "m",
+        "prompt_version": "v",
+        "llm_attempts": 1,
+        "input_tokens": 1,
+        "output_tokens": 1,
+    }
+
+    with pytest.raises(LeaseLostError):
+        repo.complete(stale, actor="a", **kwargs)
+    assert q(db_url, "SELECT count(*) FROM adverse_events") == [(0,)]
+    assert q(db_url, "SELECT status FROM extractions") == [("processing",)]
+
+    # A late failure from the same worker is ignored too: the row stays reclaimable.
+    repo.mark_failed(stale, actor="a", error="late failure")
+    assert q(db_url, "SELECT status, error FROM extractions") == [("processing", None)]
+    assert audit_types(db_url) == ["received"]
+
+    # The next worker takes over and its result is the one stored.
+    fresh = repo.claim(
+        key="k-expired-01", request_hash=h, study_id="STUDY-A", actor="b", lease_s=300
+    )
+    assert isinstance(fresh, Claim)
+    repo.complete(fresh, actor="b", **kwargs)
+    assert q(db_url, "SELECT status FROM extractions") == [("accepted",)]
+    assert q(db_url, "SELECT count(*) FROM adverse_events") == [(2,)]
+    assert audit_types(db_url) == ["received", "reclaimed", "completed"]
+
+
 def test_db_error_while_saving_rolls_back_everything(
     settings: Settings, repo: Repository, db_url: str
 ):

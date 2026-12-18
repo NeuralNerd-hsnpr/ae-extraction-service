@@ -28,13 +28,14 @@ class InProgressError(Exception):
 
 
 class LeaseLostError(Exception):
-    """This worker's claim was taken over by another worker. Nothing was written."""
+    """This worker's claim expired or was taken over by another worker. Nothing was written."""
 
 
 @dataclass(frozen=True)
 class Claim:
     extraction_id: int
     token: uuid.UUID
+    lease_s: int  # the claim is valid for this long after it was taken; then writes are refused
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ class Repository:
             ).fetchone()
             if row is not None:
                 self._audit(conn, row[0], "received", actor, {"study_id": study_id})
-                return Claim(row[0], token)
+                return Claim(row[0], token, lease_s)
 
             existing = conn.execute(
                 """
@@ -96,7 +97,7 @@ class Repository:
                 (token, extraction_id),
             )
             self._audit(conn, extraction_id, "reclaimed", actor, {"previous_status": status})
-            return Claim(extraction_id, token)
+            return Claim(extraction_id, token, lease_s)
 
     def known_subjects(self, study_id: str) -> frozenset[str]:
         with self._pool.connection() as conn:
@@ -128,6 +129,7 @@ class Repository:
                     prompt_version = %s, llm_attempts = %s, input_tokens = %s,
                     output_tokens = %s, claim_token = NULL, updated_at = now()
                 WHERE id = %s AND status = 'processing' AND claim_token = %s
+                  AND updated_at >= now() - make_interval(secs => %s)
                 """,
                 (
                     status.value,
@@ -140,6 +142,7 @@ class Repository:
                     output_tokens,
                     claim.extraction_id,
                     claim.token,
+                    claim.lease_s,
                 ),
             ).rowcount
             if updated != 1:
@@ -188,8 +191,9 @@ class Repository:
                 UPDATE extractions
                 SET status = 'failed', error = %s, claim_token = NULL, updated_at = now()
                 WHERE id = %s AND status = 'processing' AND claim_token = %s
+                  AND updated_at >= now() - make_interval(secs => %s)
                 """,
-                (error[:2000], claim.extraction_id, claim.token),
+                (error[:2000], claim.extraction_id, claim.token, claim.lease_s),
             ).rowcount
             if updated == 1:
                 self._audit(conn, claim.extraction_id, "failed", actor, {"error": error[:500]})
