@@ -266,7 +266,13 @@ def test_expired_worker_cannot_commit_even_before_anyone_reclaims(
     # A late failure from the same worker is ignored too: the row stays reclaimable.
     repo.mark_failed(stale, actor="a", error="late failure")
     assert q(db_url, "SELECT status, error FROM extractions") == [("processing", None)]
-    assert audit_types(db_url) == ["received"]
+    # Both refusals are on the audit trail, with who tried and what.
+    assert audit_types(db_url) == ["received", "write_refused", "write_refused"]
+    assert q(
+        db_url,
+        "SELECT actor, details->>'operation' FROM audit_events "
+        "WHERE event_type = 'write_refused' ORDER BY id",
+    ) == [("a", "complete"), ("a", "mark_failed")]
 
     # The next worker takes over and its result is the one stored.
     fresh = repo.claim(
@@ -276,7 +282,13 @@ def test_expired_worker_cannot_commit_even_before_anyone_reclaims(
     repo.complete(fresh, actor="b", **kwargs)
     assert q(db_url, "SELECT status FROM extractions") == [("accepted",)]
     assert q(db_url, "SELECT count(*) FROM adverse_events") == [(2,)]
-    assert audit_types(db_url) == ["received", "reclaimed", "completed"]
+    assert audit_types(db_url) == [
+        "received",
+        "write_refused",
+        "write_refused",
+        "reclaimed",
+        "completed",
+    ]
 
 
 def test_db_error_while_saving_rolls_back_everything(

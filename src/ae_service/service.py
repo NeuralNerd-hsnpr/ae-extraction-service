@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 
 from ae_service.config import Settings
 from ae_service.core.validation import validate_extraction
@@ -43,6 +44,8 @@ class ExtractionService:
         if isinstance(claim, AlreadyDone):
             return self._load(claim.extraction_id)
 
+        # The lease started when the claim committed, just before this line.
+        deadline = time.monotonic() + claim.lease_s - self._settings.lease_safety_s
         try:
             result = extract_events(
                 self._llm,
@@ -50,6 +53,8 @@ class ExtractionService:
                 prompt_version=self._settings.prompt_version,
                 max_attempts=self._settings.max_llm_attempts,
                 run_id=f"extraction-{claim.extraction_id}",
+                deadline=deadline,
+                attempt_budget_s=self._settings.attempt_budget_s,
             )
         except Exception as exc:
             # Record the failure so the same key can be retried, then re-raise.

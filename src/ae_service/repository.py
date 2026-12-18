@@ -146,43 +146,54 @@ class Repository:
                 ),
             ).rowcount
             if updated != 1:
-                raise LeaseLostError(str(claim.extraction_id))
-
-            for index, event in enumerate(events):
-                conn.execute(
-                    """
-                    INSERT INTO adverse_events
-                        (extraction_id, event_index, verbatim_term, start_date, end_date,
-                         severity, serious, outcome)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        claim.extraction_id,
-                        index,
-                        event.verbatim_term,
-                        event.start_date,
-                        event.end_date,
-                        event.severity.value,
-                        event.serious,
-                        event.outcome.value if event.outcome else None,
-                    ),
+                # Recorded, then refused: the audit row commits, nothing else is written.
+                self._audit(
+                    conn, claim.extraction_id, "write_refused", actor, {"operation": "complete"}
                 )
-            self._audit(
-                conn,
-                claim.extraction_id,
-                "completed",
-                actor,
-                {
-                    "status": status.value,
-                    "event_count": len(events),
-                    "issue_rules": sorted({i.rule for i in issues}),
-                    "model": model,
-                    "prompt_version": prompt_version,
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                },
-            )
+            else:
+                self._save_events(conn, claim.extraction_id, events)
+                self._audit(
+                    conn,
+                    claim.extraction_id,
+                    "completed",
+                    actor,
+                    {
+                        "status": status.value,
+                        "event_count": len(events),
+                        "issue_rules": sorted({i.rule for i in issues}),
+                        "model": model,
+                        "prompt_version": prompt_version,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                    },
+                )
+        if updated != 1:
+            raise LeaseLostError(str(claim.extraction_id))
         return status
+
+    @staticmethod
+    def _save_events(
+        conn: psycopg.Connection[Any], extraction_id: int, events: list[AdverseEvent]
+    ) -> None:
+        for index, event in enumerate(events):
+            conn.execute(
+                """
+                INSERT INTO adverse_events
+                    (extraction_id, event_index, verbatim_term, start_date, end_date,
+                     severity, serious, outcome)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    extraction_id,
+                    index,
+                    event.verbatim_term,
+                    event.start_date,
+                    event.end_date,
+                    event.severity.value,
+                    event.serious,
+                    event.outcome.value if event.outcome else None,
+                ),
+            )
 
     def mark_failed(self, claim: Claim, *, actor: str, error: str) -> None:
         with self._pool.connection() as conn, conn.transaction():
@@ -197,6 +208,10 @@ class Repository:
             ).rowcount
             if updated == 1:
                 self._audit(conn, claim.extraction_id, "failed", actor, {"error": error[:500]})
+            else:
+                self._audit(
+                    conn, claim.extraction_id, "write_refused", actor, {"operation": "mark_failed"}
+                )
 
     def get(self, extraction_id: int) -> ExtractionResult | None:
         # A dict cursor, not conn.row_factory: pooled connections are shared.
