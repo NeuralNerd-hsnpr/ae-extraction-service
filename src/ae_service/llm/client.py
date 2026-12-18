@@ -42,7 +42,7 @@ class ClaudeClient:
             api_key=settings.anthropic_api_key.get_secret_value(),
             base_url=settings.anthropic_base_url,
             timeout=settings.llm_timeout_s,
-            max_retries=2,  # SDK retries only on connection errors, 429 and 5xx
+            max_retries=settings.llm_sdk_max_retries,  # connection errors, 429 and 5xx only
         )
 
     def extract(

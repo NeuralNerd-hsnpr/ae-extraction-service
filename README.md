@@ -27,7 +27,7 @@ POST /v1/extractions  (Idempotency-Key, X-Actor)
 | LLM output is untrusted | Forced tool call, Pydantic schema, repair loop, deterministic gate | `tests/unit/test_extractor.py`, `test_validation.py` |
 | Prompt injection | Note wrapped as data, closing tag escaped, gate enforced in code | `test_note_cannot_close_the_data_block`, `test_model_that_follows_injected_instructions_is_caught` |
 | Retries and duplicates | Idempotency key + request hash; same key + different body → 409 | `test_same_key_*`, `test_concurrent_requests_with_same_key_call_model_once` |
-| Crashed or slow workers | Lease + claim token; a stale worker cannot write | `test_crashed_worker_*`, `test_old_worker_cannot_write_after_losing_its_lease` |
+| Crashed or slow workers | Lease + claim token, both checked in the statement that commits: a worker whose lease has expired cannot write, whether or not another worker has reclaimed the row yet. A worker never starts a model attempt its lease cannot cover (timeout x SDK retries, checked at startup and before each attempt), and every refused write is recorded in the audit trail | `test_crashed_worker_*`, `test_old_worker_cannot_write_after_losing_its_lease`, `test_expired_worker_cannot_commit_even_before_anyone_reclaims`, `test_repair_attempt_is_skipped_when_the_lease_cannot_cover_it`, `test_lease_must_outlast_one_worst_case_model_attempt` |
 | Partial writes | One transaction per result | `test_db_error_while_saving_rolls_back_everything` |
 | Audit trail | Append-only, enforced by a DB trigger | `test_audit_trail_cannot_be_changed` |
 | Quality regressions | Eval harness, per-metric thresholds, stored baseline | `evals/`, `tests/unit/test_eval_scoring.py` |

@@ -88,3 +88,67 @@ def test_tool_schema_is_the_pydantic_schema():
     schema = llm.calls[0]["tool_schema"]
     assert schema["title"] == "ExtractionOutput"
     assert set(schema["required"]) == {"subject_id", "events"}
+
+
+# --- Lease budget: never start an attempt that could outlive the claim ---------
+
+
+class StepClock:
+    """A clock that moves forward a fixed amount every time it is read after a call."""
+
+    def __init__(self, llm: FakeLLM, seconds_per_call: float) -> None:
+        self._llm = llm
+        self._per_call = seconds_per_call
+
+    def __call__(self) -> float:
+        return 1000.0 + self._per_call * len(self._llm.calls)
+
+
+def test_no_attempt_starts_when_its_worst_case_would_pass_the_deadline():
+    llm = FakeLLM(recorded("valid_two_events"))
+    with pytest.raises(ExtractionFailedError, match="lease"):
+        extract_events(
+            llm,
+            note_text=NOTE,
+            prompt_version="ae_extraction_v1",
+            max_attempts=3,
+            run_id="test",
+            deadline=1000.0 + 100,
+            attempt_budget_s=180,
+            clock=lambda: 1000.0,
+        )
+    assert llm.calls == []  # no model call was made
+
+
+def test_repair_attempt_is_skipped_when_the_lease_cannot_cover_it():
+    # The first answer is invalid and took 150 s; a second attempt could take
+    # up to 180 s more, past the 300 s deadline, so it must not start.
+    llm = FakeLLM(recorded("invalid_severity"), recorded("valid_two_events"))
+    with pytest.raises(ExtractionFailedError, match="lease"):
+        extract_events(
+            llm,
+            note_text=NOTE,
+            prompt_version="ae_extraction_v1",
+            max_attempts=3,
+            run_id="test",
+            deadline=1000.0 + 300,
+            attempt_budget_s=180,
+            clock=StepClock(llm, seconds_per_call=150),
+        )
+    assert len(llm.calls) == 1
+
+
+def test_attempts_inside_the_deadline_run_normally():
+    llm = FakeLLM(recorded("invalid_severity"), recorded("valid_two_events"))
+    result = extract_events(
+        llm,
+        note_text=NOTE,
+        prompt_version="ae_extraction_v1",
+        max_attempts=3,
+        run_id="test",
+        deadline=1000.0 + 300,
+        attempt_budget_s=180,
+        clock=StepClock(llm, seconds_per_call=5),
+    )
+    assert result.attempts == 2
+    assert len(llm.calls) == 2

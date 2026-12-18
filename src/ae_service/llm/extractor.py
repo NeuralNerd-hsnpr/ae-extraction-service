@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any
@@ -52,7 +54,17 @@ def extract_events(
     prompt_version: str,
     max_attempts: int,
     run_id: str,
+    deadline: float | None = None,
+    attempt_budget_s: float = 0.0,
+    clock: Callable[[], float] = time.monotonic,
 ) -> ExtractionAttempts:
+    """Call the model until it returns valid output, at most max_attempts times.
+
+    With a deadline (on clock's scale), an attempt only starts if its worst case,
+    attempt_budget_s, still ends before the deadline. A worker never starts work
+    its lease cannot cover, so it neither loses a finished result to an expired
+    lease nor keeps running after another worker has taken the job over.
+    """
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
 
@@ -64,6 +76,11 @@ def extract_events(
     model = ""
 
     for attempt in range(1, max_attempts + 1):
+        if deadline is not None and clock() + attempt_budget_s > deadline:
+            raise ExtractionFailedError(
+                f"Stopped before attempt {attempt}: it could outlast the processing lease. "
+                f"Errors so far: {errors}"
+            )
         response = client.extract(system=system, messages=messages, tool_schema=schema)
         model = response.model
         in_tokens += response.input_tokens

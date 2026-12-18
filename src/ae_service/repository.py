@@ -28,13 +28,14 @@ class InProgressError(Exception):
 
 
 class LeaseLostError(Exception):
-    """This worker's claim was taken over by another worker. Nothing was written."""
+    """This worker's claim expired or was taken over by another worker. Nothing was written."""
 
 
 @dataclass(frozen=True)
 class Claim:
     extraction_id: int
     token: uuid.UUID
+    lease_s: int  # the claim is valid for this long after it was taken; then writes are refused
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ class Repository:
             ).fetchone()
             if row is not None:
                 self._audit(conn, row[0], "received", actor, {"study_id": study_id})
-                return Claim(row[0], token)
+                return Claim(row[0], token, lease_s)
 
             existing = conn.execute(
                 """
@@ -96,7 +97,7 @@ class Repository:
                 (token, extraction_id),
             )
             self._audit(conn, extraction_id, "reclaimed", actor, {"previous_status": status})
-            return Claim(extraction_id, token)
+            return Claim(extraction_id, token, lease_s)
 
     def known_subjects(self, study_id: str) -> frozenset[str]:
         with self._pool.connection() as conn:
@@ -128,6 +129,7 @@ class Repository:
                     prompt_version = %s, llm_attempts = %s, input_tokens = %s,
                     output_tokens = %s, claim_token = NULL, updated_at = now()
                 WHERE id = %s AND status = 'processing' AND claim_token = %s
+                  AND updated_at >= now() - make_interval(secs => %s)
                 """,
                 (
                     status.value,
@@ -140,46 +142,58 @@ class Repository:
                     output_tokens,
                     claim.extraction_id,
                     claim.token,
+                    claim.lease_s,
                 ),
             ).rowcount
             if updated != 1:
-                raise LeaseLostError(str(claim.extraction_id))
-
-            for index, event in enumerate(events):
-                conn.execute(
-                    """
-                    INSERT INTO adverse_events
-                        (extraction_id, event_index, verbatim_term, start_date, end_date,
-                         severity, serious, outcome)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        claim.extraction_id,
-                        index,
-                        event.verbatim_term,
-                        event.start_date,
-                        event.end_date,
-                        event.severity.value,
-                        event.serious,
-                        event.outcome.value if event.outcome else None,
-                    ),
+                # Recorded, then refused: the audit row commits, nothing else is written.
+                self._audit(
+                    conn, claim.extraction_id, "write_refused", actor, {"operation": "complete"}
                 )
-            self._audit(
-                conn,
-                claim.extraction_id,
-                "completed",
-                actor,
-                {
-                    "status": status.value,
-                    "event_count": len(events),
-                    "issue_rules": sorted({i.rule for i in issues}),
-                    "model": model,
-                    "prompt_version": prompt_version,
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                },
-            )
+            else:
+                self._save_events(conn, claim.extraction_id, events)
+                self._audit(
+                    conn,
+                    claim.extraction_id,
+                    "completed",
+                    actor,
+                    {
+                        "status": status.value,
+                        "event_count": len(events),
+                        "issue_rules": sorted({i.rule for i in issues}),
+                        "model": model,
+                        "prompt_version": prompt_version,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                    },
+                )
+        if updated != 1:
+            raise LeaseLostError(str(claim.extraction_id))
         return status
+
+    @staticmethod
+    def _save_events(
+        conn: psycopg.Connection[Any], extraction_id: int, events: list[AdverseEvent]
+    ) -> None:
+        for index, event in enumerate(events):
+            conn.execute(
+                """
+                INSERT INTO adverse_events
+                    (extraction_id, event_index, verbatim_term, start_date, end_date,
+                     severity, serious, outcome)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    extraction_id,
+                    index,
+                    event.verbatim_term,
+                    event.start_date,
+                    event.end_date,
+                    event.severity.value,
+                    event.serious,
+                    event.outcome.value if event.outcome else None,
+                ),
+            )
 
     def mark_failed(self, claim: Claim, *, actor: str, error: str) -> None:
         with self._pool.connection() as conn, conn.transaction():
@@ -188,11 +202,16 @@ class Repository:
                 UPDATE extractions
                 SET status = 'failed', error = %s, claim_token = NULL, updated_at = now()
                 WHERE id = %s AND status = 'processing' AND claim_token = %s
+                  AND updated_at >= now() - make_interval(secs => %s)
                 """,
-                (error[:2000], claim.extraction_id, claim.token),
+                (error[:2000], claim.extraction_id, claim.token, claim.lease_s),
             ).rowcount
             if updated == 1:
                 self._audit(conn, claim.extraction_id, "failed", actor, {"error": error[:500]})
+            else:
+                self._audit(
+                    conn, claim.extraction_id, "write_refused", actor, {"operation": "mark_failed"}
+                )
 
     def get(self, extraction_id: int) -> ExtractionResult | None:
         # A dict cursor, not conn.row_factory: pooled connections are shared.
